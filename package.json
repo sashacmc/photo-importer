@@ -2,7 +2,7 @@
   "name": "photo-importer-web",
   "private": true,
   "devDependencies": {
-    "eslint": "^8.57.1",
+    "eslint": "^10.16.0",
     "eslint-plugin-html": "^8.1.4"
   }
 }
