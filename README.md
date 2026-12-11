@@ -186,3 +186,11 @@ Bug reports, suggestions, and pull requests are welcome!
 ## Show Your Support
 
 Give a ⭐️ if this project helped you!
+
+### Web input path overrides
+
+The `inpath` URL parameter may select the configured `[server] in_path` directory
+or a subdirectory within it (absolute or relative to that root). An override
+requires a non-empty configured input root; paths outside it, including symlink
+escapes, are rejected with HTTP 400. Directory size calculation does not follow
+symlinks. Omitting the parameter keeps the configured input path unchanged.

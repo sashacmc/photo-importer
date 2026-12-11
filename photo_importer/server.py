@@ -127,9 +127,9 @@ class PhotoImporterHandler(http.server.BaseHTTPRequestHandler):
     def __folder_size(self, path):
         res = 0
         for entry in os.scandir(path):
-            if entry.is_file():
+            if entry.is_file(follow_symlinks=False):
                 res += entry.stat().st_size
-            elif entry.is_dir():
+            elif entry.is_dir(follow_symlinks=False):
                 res += self.__folder_size(entry.path)
         return res
 
@@ -219,6 +219,18 @@ class PhotoImporterHandler(http.server.BaseHTTPRequestHandler):
         dev_path = self.__check_dev_for_mount(dev, in_path)
         return self.__run_cmd(['pumount', dev_path])
 
+    def __resolve_in_path(self, params):
+        root = self.server.fixed_in_path()
+        if 'i' not in params:
+            return root
+        if not root:
+            raise HTTPError(HTTPStatus.BAD_REQUEST, 'inpath override requires a configured input root')
+        root = os.path.realpath(root)
+        path = os.path.realpath(os.path.join(root, params['i'][0]))
+        if path != root and not path.startswith(os.path.join(root, '')):
+            raise HTTPError(HTTPStatus.BAD_REQUEST, 'inpath is outside the configured input root')
+        return path
+
     def __mount_request(self, params):
         try:
             action = params['a'][0]
@@ -231,10 +243,7 @@ class PhotoImporterHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             dev = ''
 
-        try:
-            in_path = params['i'][0]
-        except Exception:
-            in_path = self.server.fixed_in_path()
+        in_path = self.__resolve_in_path(params)
 
         result = None
 
