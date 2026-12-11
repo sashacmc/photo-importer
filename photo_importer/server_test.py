@@ -403,6 +403,20 @@ def test_mount_inpath_requires_configured_root(http_server):
     assert status == 400
 
 
+@pytest.mark.parametrize('requested', ['.', '', 'subdir/..'])
+def test_mount_inpath_root_allowed(http_server, tmp_path, monkeypatch, requested):
+    seen = []
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(tmp_path))
+    monkeypatch.setattr(
+        server.PhotoImporterHandler, _DEVICES_ATTR,
+        lambda self, in_path: seen.append(in_path) or {},
+    )
+    query = urllib.parse.urlencode({'a': 'list', 'i': requested})
+    status, _, _ = _request(http_server, 'GET', '/mount?' + query)
+    assert status == 200
+    assert seen == [str(tmp_path)]
+
+
 def test_mount_relative_inpath_allowed(http_server, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(tmp_path))

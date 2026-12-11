@@ -227,7 +227,9 @@ class PhotoImporterHandler(http.server.BaseHTTPRequestHandler):
             raise HTTPError(HTTPStatus.BAD_REQUEST, 'inpath override requires a configured input root')
         root = os.path.realpath(root)
         path = os.path.realpath(os.path.join(root, params['i'][0]))
-        if path != root and not path.startswith(os.path.join(root, '')):
+        if path == root:
+            return root
+        if not path.startswith(os.path.join(root, '')):
             raise HTTPError(HTTPStatus.BAD_REQUEST, 'inpath is outside the configured input root')
         return path
 
