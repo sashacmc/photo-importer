@@ -5,6 +5,7 @@ import sys
 import json
 import http.client
 import threading
+import urllib.parse
 
 import pytest
 
@@ -122,7 +123,7 @@ def test_sysinfo(http_server, tmp_path):
 
 
 def test_mount_list_empty(http_server, monkeypatch):
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: {})
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: {})
     status, _, body = _request(http_server, 'GET', '/mount?a=list')
     assert status == 200
     assert json.loads(body) == {}
@@ -138,7 +139,7 @@ def test_mount_mount_uses_argv_list(http_server, monkeypatch):
     monkeypatch.setattr(
         server.PhotoImporterHandler,
         _DEVICES_ATTR,
-        lambda self: {'sdz1': {'dev_path': '/dev/sdz1', 'mount_path': '', 'read_only': False}},
+        lambda self, in_path: {'sdz1': {'dev_path': '/dev/sdz1', 'mount_path': '', 'read_only': False}},
     )
     monkeypatch.setattr(server.subprocess, 'Popen', _RecPopen)
 
@@ -149,7 +150,7 @@ def test_mount_mount_uses_argv_list(http_server, monkeypatch):
 
 
 def test_mount_unknown_device_400(http_server, monkeypatch):
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: {})
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: {})
     status, _, _ = _request(http_server, 'POST', '/mount?a=mount&d=sdz1')
     assert status == 400
 
@@ -166,7 +167,7 @@ def test_mount_list_with_devices(http_server, tmp_path, monkeypatch):
             'read_only': False,
         },
     }
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: devices)
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: devices)
 
     status, _, body = _request(http_server, 'GET', '/mount?a=list')
 
@@ -176,11 +177,42 @@ def test_mount_list_with_devices(http_server, tmp_path, monkeypatch):
     assert data['sdz1']['state'] == 'mounted'
 
 
+def test_mount_list_inpath_param_overrides_fixed(http_server, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(tmp_path))
+    monkeypatch.setattr(
+        server.PhotoImporterHandler,
+        _DEVICES_ATTR,
+        lambda self, in_path: seen.append(in_path) or {},
+    )
+
+    path = urllib.parse.quote(str(tmp_path / 'subdir'), safe='')
+    status, _, _ = _request(http_server, 'GET', '/mount?a=list&i=' + path)
+
+    assert status == 200
+    assert seen == [str(tmp_path / 'subdir')]
+
+
+def test_mount_list_inpath_defaults_to_fixed(http_server, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        server.PhotoImporterHandler,
+        _DEVICES_ATTR,
+        lambda self, in_path: seen.append(in_path) or {},
+    )
+
+    status, _, _ = _request(http_server, 'GET', '/mount?a=list')
+
+    assert status == 200
+    # No 'i' param -> falls back to the configured fixed in_path (default: empty).
+    assert seen == ['']
+
+
 def test_mount_cmd_error_500(http_server, monkeypatch):
     monkeypatch.setattr(
         server.PhotoImporterHandler,
         _DEVICES_ATTR,
-        lambda self: {'sdz1': {'dev_path': '/dev/sdz1', 'mount_path': '', 'read_only': False}},
+        lambda self, in_path: {'sdz1': {'dev_path': '/dev/sdz1', 'mount_path': '', 'read_only': False}},
     )
     monkeypatch.setattr(server.subprocess, 'Popen', _ErrPopen)
 
@@ -243,7 +275,7 @@ def _device(mnt):
 def test_mount_list_import_progress(http_server, tmp_path, monkeypatch):
     mnt = tmp_path / 'm'
     mnt.mkdir()
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: _device(mnt))
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: _device(mnt))
     monkeypatch.setattr(
         server.PhotoImporterServer,
         'import_status',
@@ -261,7 +293,7 @@ def test_mount_list_import_progress(http_server, tmp_path, monkeypatch):
 def test_mount_list_import_done_with_errors(http_server, tmp_path, monkeypatch):
     mnt = tmp_path / 'm2'
     mnt.mkdir()
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: _device(mnt))
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: _device(mnt))
     monkeypatch.setattr(
         server.PhotoImporterServer,
         'import_status',
@@ -282,7 +314,7 @@ def test_mount_list_import_done_with_errors(http_server, tmp_path, monkeypatch):
 def test_mount_list_import_done_ok(http_server, tmp_path, monkeypatch):
     mnt = tmp_path / 'm3'
     mnt.mkdir()
-    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self: _device(mnt))
+    monkeypatch.setattr(server.PhotoImporterHandler, _DEVICES_ATTR, lambda self, in_path: _device(mnt))
     monkeypatch.setattr(
         server.PhotoImporterServer,
         'import_status',
@@ -342,3 +374,70 @@ def test_import_lifecycle(tmp_path, cfg, fake_exiftool):
         assert srv.import_status(str(indir)) is None
     finally:
         srv.server_close()
+
+
+@pytest.mark.parametrize('action', ['list', 'mount', 'umount'])
+@pytest.mark.parametrize('escape', ['../outside', '/etc', 'sibling', 'symlink'])
+def test_mount_inpath_escape_rejected(http_server, tmp_path, monkeypatch, action, escape):
+    root = tmp_path / 'input'
+    root.mkdir()
+    outside = tmp_path / 'input-other'
+    outside.mkdir()
+    (root / 'link').symlink_to(outside, target_is_directory=True)
+    if escape == 'sibling':
+        escape = str(outside)
+    elif escape == 'symlink':
+        escape = str(root / 'link')
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(root))
+    monkeypatch.setattr(
+        server.PhotoImporterHandler, _DEVICES_ATTR,
+        lambda *args: pytest.fail('unvalidated path reached device handling'),
+    )
+    query = urllib.parse.urlencode({'a': action, 'i': escape, 'd': 'none'})
+    status, _, _ = _request(http_server, 'POST', '/mount?' + query)
+    assert status == 400
+
+
+def test_mount_inpath_requires_configured_root(http_server):
+    status, _, _ = _request(http_server, 'GET', '/mount?a=list&i=/etc')
+    assert status == 400
+
+
+@pytest.mark.parametrize('requested', ['.', '', 'subdir/..'])
+def test_mount_inpath_root_allowed(http_server, tmp_path, monkeypatch, requested):
+    seen = []
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(tmp_path))
+    monkeypatch.setattr(
+        server.PhotoImporterHandler, _DEVICES_ATTR,
+        lambda self, in_path: seen.append(in_path) or {},
+    )
+    query = urllib.parse.urlencode({'a': 'list', 'i': requested})
+    status, _, _ = _request(http_server, 'GET', '/mount?' + query)
+    assert status == 200
+    assert seen == [str(tmp_path)]
+
+
+def test_mount_relative_inpath_allowed(http_server, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(tmp_path))
+    monkeypatch.setattr(
+        server.PhotoImporterHandler, _DEVICES_ATTR,
+        lambda self, in_path: seen.append(in_path) or {},
+    )
+    status, _, _ = _request(http_server, 'GET', '/mount?a=list&i=subdir')
+    assert status == 200
+    assert seen == [str(tmp_path / 'subdir')]
+
+
+def test_mount_folder_size_skips_symlinks(http_server, tmp_path, monkeypatch):
+    root = tmp_path / 'input'
+    root.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret').write_bytes(b'x' * 1024)
+    (root / 'link').symlink_to(outside, target_is_directory=True)
+    (root / 'loop').symlink_to(root, target_is_directory=True)
+    monkeypatch.setattr(server.PhotoImporterServer, 'fixed_in_path', lambda self: str(root))
+    status, _, body = _request(http_server, 'GET', '/mount?a=list')
+    assert status == 200
+    assert json.loads(body)['none']['size'] == 0
